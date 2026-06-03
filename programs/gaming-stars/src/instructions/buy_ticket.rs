@@ -6,7 +6,7 @@ use anchor_spl::token_interface::{
 use crate::{
     constants::{ACTIVE_ENTRY_SEED, FACTORY_STATE_SEED, INSTANCE_SEED, TICKET_RECORD_SEED},
     errors::GamingStarsError,
-    instructions::{guards, vaults},
+    instructions::{guards, operator_proof, vaults},
     state::{ActiveEntry, EntryMode, FactoryState, GameInstance, TicketRecord, TicketStatus},
 };
 
@@ -20,12 +20,13 @@ pub struct BuyTicketArgs {
     pub external_ref: Option<[u8; 32]>,
 }
 
+/// Single-signer entry: the operator is authorized via a sibling Ed25519 proof
+/// (not a cosigner), so the user is the only signer and Phantom can simulate it.
+/// Sponsored entries reuse it with a gas-station fee payer + operator prelude.
 #[derive(Accounts)]
 pub struct BuyTicket<'info> {
     #[account(mut)]
     pub user: Signer<'info>,
-    pub operator: Signer<'info>,
-    pub payer_authority: Signer<'info>,
     #[account(seeds = [FACTORY_STATE_SEED], bump = factory_state.bump)]
     pub factory_state: Account<'info, FactoryState>,
     #[account(mut, seeds = [INSTANCE_SEED, &instance.instance_id.to_le_bytes()], bump = instance.bump)]
@@ -59,10 +60,40 @@ pub struct BuyTicket<'info> {
     pub dev_wallet_token_account: InterfaceAccount<'info, TokenAccount>,
     pub token_program: Interface<'info, TokenInterface>,
     pub system_program: Program<'info, System>,
+    /// CHECK: address-checked to be the Instructions sysvar; read via instruction
+    /// introspection in `operator_proof::verify_and_extract`.
+    #[account(address = anchor_lang::solana_program::sysvar::instructions::ID)]
+    pub instruction_sysvar: UncheckedAccount<'info>,
 }
 
 pub fn buy_ticket_handler(ctx: Context<BuyTicket>, args: BuyTicketArgs) -> Result<()> {
-    guards::assert_operator_wallet(&ctx.accounts.factory_state, &ctx.accounts.operator.key())?;
+    require!(
+        args.entry_mode == EntryMode::Paid,
+        GamingStarsError::InvalidEntryMode
+    );
+
+    // Operator authorization is proven on-chain via a sibling Ed25519 instruction
+    // (the operator never signs); the user pays the tokens and is the only signer.
+    let payload = operator_proof::verify_and_extract(
+        &ctx.accounts.instruction_sysvar,
+        &ctx.accounts.factory_state.operator_wallet,
+    )?;
+    let now_ts = Clock::get()?.unix_timestamp;
+    operator_proof::assert_payload_matches(
+        &payload,
+        &operator_proof::OperatorPayloadExpectation {
+            user: ctx.accounts.user.key(),
+            instance_id: ctx.accounts.instance.instance_id,
+            entry_mode: args.entry_mode,
+            insured: args.insured,
+            entry_mint: args.entry_mint,
+            entry_total_amount: args.entry_total_amount,
+            insurance_premium_amount: args.insurance_premium_amount,
+            now_ts,
+        },
+    )?;
+
+    let user_key = ctx.accounts.user.key();
 
     let instance = &mut ctx.accounts.instance;
     guards::assert_instance_active(instance)?;
@@ -95,34 +126,14 @@ pub fn buy_ticket_handler(ctx: Context<BuyTicket>, args: BuyTicketArgs) -> Resul
         GamingStarsError::InvalidMint
     );
 
-    match args.entry_mode {
-        EntryMode::Paid => {
-            require_keys_eq!(
-                ctx.accounts.payer_authority.key(),
-                ctx.accounts.user.key(),
-                GamingStarsError::InvalidPayerAuthority
-            );
-        }
-        EntryMode::Sponsored => {
-            require_keys_eq!(
-                ctx.accounts.payer_authority.key(),
-                ctx.accounts.operator.key(),
-                GamingStarsError::InvalidPayerAuthority
-            );
-        }
-    }
-
+    // Tokens are debited from the user's own account.
     require_keys_eq!(
         ctx.accounts.payer_entry_token_account.owner,
-        ctx.accounts.payer_authority.key(),
+        user_key,
         GamingStarsError::InvalidPayerAuthority
     );
 
     if args.insured {
-        require!(
-            args.entry_mode != EntryMode::Sponsored,
-            GamingStarsError::SponsoredInsuranceNotAllowed
-        );
         require!(
             instance.insured_tickets_count < instance.max_insured_tickets,
             GamingStarsError::MaxInsuredTicketsReached
@@ -146,7 +157,6 @@ pub fn buy_ticket_handler(ctx: Context<BuyTicket>, args: BuyTicketArgs) -> Resul
     let expected_total = principal_plus_insurance
         .checked_add(instance.entry_fee)
         .ok_or(GamingStarsError::ArithmeticOverflow)?;
-
     require!(
         args.entry_total_amount == expected_total,
         GamingStarsError::InvalidAmount
@@ -187,7 +197,7 @@ pub fn buy_ticket_handler(ctx: Context<BuyTicket>, args: BuyTicketArgs) -> Resul
         mint: ctx.accounts.entry_mint.to_account_info(),
         from: ctx.accounts.payer_entry_token_account.to_account_info(),
         to: ctx.accounts.treasury_vault.to_account_info(),
-        authority: ctx.accounts.payer_authority.to_account_info(),
+        authority: ctx.accounts.user.to_account_info(),
     };
     transfer_checked(
         CpiContext::new(
@@ -203,7 +213,7 @@ pub fn buy_ticket_handler(ctx: Context<BuyTicket>, args: BuyTicketArgs) -> Resul
             mint: ctx.accounts.entry_mint.to_account_info(),
             from: ctx.accounts.payer_entry_token_account.to_account_info(),
             to: ctx.accounts.global_liquidity_vault.to_account_info(),
-            authority: ctx.accounts.payer_authority.to_account_info(),
+            authority: ctx.accounts.user.to_account_info(),
         };
         transfer_checked(
             CpiContext::new(
@@ -219,7 +229,7 @@ pub fn buy_ticket_handler(ctx: Context<BuyTicket>, args: BuyTicketArgs) -> Resul
         mint: ctx.accounts.entry_mint.to_account_info(),
         from: ctx.accounts.payer_entry_token_account.to_account_info(),
         to: ctx.accounts.dev_wallet_token_account.to_account_info(),
-        authority: ctx.accounts.payer_authority.to_account_info(),
+        authority: ctx.accounts.user.to_account_info(),
     };
     transfer_checked(
         CpiContext::new(
@@ -237,16 +247,15 @@ pub fn buy_ticket_handler(ctx: Context<BuyTicket>, args: BuyTicketArgs) -> Resul
             .ok_or(GamingStarsError::ArithmeticOverflow)?;
     }
 
-    let now_ts = Clock::get()?.unix_timestamp;
     let ticket_id = instance.next_ticket_id;
 
     let ticket = &mut ctx.accounts.ticket_record;
     ticket.instance_id = instance.instance_id;
     ticket.ticket_id = ticket_id;
-    ticket.owner = ctx.accounts.user.key();
+    ticket.owner = user_key;
     ticket.entry_mint = args.entry_mint;
     ticket.entry_mode = args.entry_mode;
-    ticket.paid_by = ctx.accounts.payer_authority.key();
+    ticket.paid_by = user_key;
     ticket.principal_amount = instance.ticket_price;
     ticket.insured = args.insured;
     ticket.created_at = now_ts;
@@ -258,7 +267,7 @@ pub fn buy_ticket_handler(ctx: Context<BuyTicket>, args: BuyTicketArgs) -> Resul
 
     let active_entry = &mut ctx.accounts.active_entry;
     active_entry.instance_id = instance.instance_id;
-    active_entry.owner = ctx.accounts.user.key();
+    active_entry.owner = user_key;
     active_entry.bump = ctx.bumps.active_entry;
 
     instance.next_ticket_id = instance
