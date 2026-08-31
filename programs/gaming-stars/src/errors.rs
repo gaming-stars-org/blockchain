@@ -18,8 +18,6 @@ pub enum GamingStarsError {
     InvalidMint,
     #[msg("Invalid amount")]
     InvalidAmount,
-    #[msg("Invalid resolution kind for settlement")]
-    InvalidResolutionKind,
     #[msg("Invalid insurance mint")]
     InvalidInsuranceMint,
     #[msg("Invalid ticket state")]
@@ -68,4 +66,6 @@ pub enum GamingStarsError {
     OperatorProofMismatch,
     #[msg("Operator nonce not yet expired")]
     OperatorNonceNotExpired,
+    #[msg("Invalid resolution kind for settlement")]
+    InvalidResolutionKind,
 }
