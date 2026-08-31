@@ -4,11 +4,25 @@ Date: 2026-08-31
 
 Scope: `programs/gaming-stars` on the isolated Telegram Devnet branch. This is a focused source review and test pass, not a substitute for an independent pre-mainnet audit.
 
+## Hardening branch status
+
+The separate `codex/contract-hardening` branch now contains source-level remediations for J2M-01, J2M-02, J2M-03, J2M-05, J2M-06, and the non-zero/duplicate configuration portion of J2M-07. These changes have not been deployed to Devnet or Mainnet.
+
+- Forfeit and insured-expiry treasury legs must terminate at a token account owned by the factory `dev_wallet`.
+- Payout totals are derived from the recorded ticket principal and instance payout ratio.
+- Refund mint and amount must match the recorded entry mint and ticket principal.
+- Every single and batch settlement is bound to the recorded instance and ticket ID.
+- Settlement and resolution kinds must form a valid pair.
+- Instance deployment rejects zero prices, ratios, durations, and duplicate mint lists.
+- The same checks are present in single and batch settlement paths.
+
+J2M-04 remains open because correctly reserving insurance liabilities requires an account-layout/state migration rather than a safe local validation change. Ratio policy bounds from J2M-07 also remain a business-rule decision; the branch prevents zero/invalid arithmetic without imposing an arbitrary maximum.
+
 ## Executive summary
 
 The ticket-purchase path has strong mint, vault, amount, signer, nonce, and operator-proof checks. A normal player cannot choose a cheaper ticket amount, reuse the same active-entry PDA, substitute a payment mint, or redirect the entry fee.
 
-The main risk is the settlement trust model. The backend operator is allowed to provide transfer legs and refund amounts that the contract does not derive from immutable ticket and instance state. A compromised operator key can therefore move more funds than the economic rules intend. Production use should remain blocked until the critical and high findings below are fixed and retested.
+The main risk in the deployed contract is the settlement trust model. The hardening branch addresses the direct settlement-drain paths, but production use should remain blocked until that branch is integration-tested, J2M-04 is designed and implemented, and an independent audit is completed.
 
 ## Findings
 
@@ -95,7 +109,7 @@ Required remediation: enforce non-zero prices and durations, unique mint lists, 
 
 ## Verification completed
 
-- `cargo test --workspace`: passed.
+- `cargo test --workspace`: 5/5 passed on the hardening branch, including focused settlement-binding, arithmetic-overflow, resolution-matrix, payout-calculation, and duplicate-mint tests.
 - Isolated Devnet program deployment and authority verification: passed.
 - Sponsored zero-SOL ticket entry on the application instance: passed.
 - Telegram frontend tests: 52/52 passed.
@@ -103,4 +117,4 @@ Required remediation: enforce non-zero prices and durations, unique mint lists, 
 
 ## Release recommendation
 
-Safe for isolated Devnet UX testing with valueless test tokens. Not approved for Mainnet or real user funds until J2M-01 through J2M-04 are fixed, adversarially tested, and independently reviewed.
+The currently deployed contract remains suitable only for isolated Devnet UX testing with valueless test tokens. The hardening branch is not approved for Mainnet or real user funds until it is integration-tested, J2M-04 is addressed, and an independent review is completed.

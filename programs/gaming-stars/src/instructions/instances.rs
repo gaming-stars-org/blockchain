@@ -1,7 +1,7 @@
 use anchor_lang::prelude::*;
+use anchor_lang::solana_program::program_pack::Pack;
 use anchor_lang::solana_program::{program::invoke_signed, system_instruction};
 use anchor_lang::system_program;
-use anchor_lang::solana_program::program_pack::Pack;
 use anchor_spl::token::spl_token::state::Account as SplTokenAccount;
 use anchor_spl::token_interface::{
     close_account, initialize_account3, CloseAccount, InitializeAccount3,
@@ -65,7 +65,14 @@ pub fn deploy_handler<'info>(
 ) -> Result<()> {
     guards::assert_owner_or_admin(&ctx.accounts.factory_state, &ctx.accounts.authority.key())?;
 
-    require!(args.payout_ratio_den > 0, GamingStarsError::InvalidAmount);
+    require!(
+        args.ticket_price > 0
+            && args.payout_ratio_num > 0
+            && args.payout_ratio_den > 0
+            && args.game_duration_secs > 0
+            && args.user_ttl_secs > 0,
+        GamingStarsError::InvalidAmount
+    );
     require!(
         args.accepted_mints.len() <= MAX_ACCEPTED_MINTS && !args.accepted_mints.is_empty(),
         GamingStarsError::InvalidMint
@@ -78,6 +85,14 @@ pub fn deploy_handler<'info>(
         args.insurance_mints
             .iter()
             .all(|mint| args.accepted_mints.iter().any(|accepted| accepted == mint)),
+        GamingStarsError::InvalidInsuranceMint
+    );
+    require!(
+        all_unique(&args.accepted_mints),
+        GamingStarsError::InvalidMint
+    );
+    require!(
+        all_unique(&args.insurance_mints),
         GamingStarsError::InvalidInsuranceMint
     );
     require!(
@@ -97,7 +112,8 @@ pub fn deploy_handler<'info>(
         ctx.accounts.instance_authority.key(),
         GamingStarsError::VaultMismatch
     );
-    let (expected_liquidity_authority, _) = crate::state::derive_liquidity_authority(ctx.program_id);
+    let (expected_liquidity_authority, _) =
+        crate::state::derive_liquidity_authority(ctx.program_id);
     require_keys_eq!(
         expected_liquidity_authority,
         ctx.accounts.liquidity_authority.key(),
@@ -169,7 +185,11 @@ pub fn deploy_handler<'info>(
         );
         invoke_signed(
             &create_treasury,
-            &[payer.clone(), treasury_vault.clone(), system_program.clone()],
+            &[
+                payer.clone(),
+                treasury_vault.clone(),
+                system_program.clone(),
+            ],
             &[&[
                 TREASURY_VAULT_SEED,
                 instance_key.as_ref(),
@@ -201,7 +221,11 @@ pub fn deploy_handler<'info>(
                     global_liquidity_vault.clone(),
                     system_program.clone(),
                 ],
-                &[&[GLOBAL_LIQUIDITY_VAULT_SEED, mint_key.as_ref(), &[global_bump]]],
+                &[&[
+                    GLOBAL_LIQUIDITY_VAULT_SEED,
+                    mint_key.as_ref(),
+                    &[global_bump],
+                ]],
             )?;
             initialize_account3(CpiContext::new(
                 token_program.clone(),
@@ -221,11 +245,7 @@ pub fn deploy_handler<'info>(
             let mut data_slice: &[u8] = &data;
             let global_token = InterfaceTokenAccount::try_deserialize(&mut data_slice)
                 .map_err(|_| GamingStarsError::VaultMismatch)?;
-            require_keys_eq!(
-                global_token.mint,
-                *mint_key,
-                GamingStarsError::InvalidMint
-            );
+            require_keys_eq!(global_token.mint, *mint_key, GamingStarsError::InvalidMint);
             require_keys_eq!(
                 global_token.owner,
                 ctx.accounts.liquidity_authority.key(),
@@ -241,6 +261,26 @@ pub fn deploy_handler<'info>(
     factory.updated_at = now_ts;
 
     Ok(())
+}
+
+fn all_unique(values: &[Pubkey]) -> bool {
+    values
+        .iter()
+        .enumerate()
+        .all(|(index, value)| !values[..index].contains(value))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn detects_duplicate_mints() {
+        let mint = Pubkey::new_unique();
+        assert!(all_unique(&[]));
+        assert!(all_unique(&[mint, Pubkey::new_unique()]));
+        assert!(!all_unique(&[mint, mint]));
+    }
 }
 
 #[derive(Accounts)]
@@ -326,7 +366,11 @@ pub fn close_instance_handler<'info>(
         let vault_ai = &ctx.remaining_accounts[idx];
         let vault = InterfaceAccount::<InterfaceTokenAccount>::try_from(vault_ai)?;
 
-        require_keys_eq!(vault.mint, *mint_key, GamingStarsError::InvalidTreasuryVault);
+        require_keys_eq!(
+            vault.mint,
+            *mint_key,
+            GamingStarsError::InvalidTreasuryVault
+        );
         let (expected_treasury, _) =
             crate::state::derive_treasury_vault(ctx.program_id, &instance_key, mint_key);
         require_keys_eq!(
@@ -334,10 +378,7 @@ pub fn close_instance_handler<'info>(
             vault.key(),
             GamingStarsError::InvalidTreasuryVault
         );
-        require!(
-            vault.amount == 0,
-            GamingStarsError::TreasuryVaultNotEmpty
-        );
+        require!(vault.amount == 0, GamingStarsError::TreasuryVaultNotEmpty);
 
         close_account(CpiContext::new_with_signer(
             ctx.accounts.token_program.to_account_info(),

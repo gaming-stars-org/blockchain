@@ -269,6 +269,17 @@ pub fn settle_payout_handler<'info>(
         args.beneficiary,
         GamingStarsError::InvalidBeneficiary
     );
+    assert_resolution_kind(SettlementKind::Payout, args.resolution_kind)?;
+    assert_ticket_binding(
+        &ctx.accounts.ticket_record,
+        args.instance_id,
+        args.ticket_id,
+    )?;
+    require!(
+        checked_legs_total(&args.legs)?
+            == expected_ticket_payout(&ctx.accounts.ticket_record, &ctx.accounts.instance)?,
+        GamingStarsError::InvalidAmount
+    );
     require!(
         ctx.accounts.active_entry.instance_id == args.instance_id,
         GamingStarsError::InvalidAmount
@@ -289,7 +300,11 @@ pub fn settle_payout_handler<'info>(
         Some(args.beneficiary),
     )?;
 
-    mark_ticket_paid(&mut ctx.accounts.ticket_record, now_ts, args.resolution_kind)?;
+    mark_ticket_paid(
+        &mut ctx.accounts.ticket_record,
+        now_ts,
+        args.resolution_kind,
+    )?;
     write_receipt(
         &mut ctx.accounts.settlement_receipt,
         args.settlement_id,
@@ -320,6 +335,21 @@ pub fn settle_refund_handler(ctx: Context<SettleRefund>, args: SettleRefundArgs)
         args.beneficiary,
         GamingStarsError::InvalidBeneficiary
     );
+    assert_resolution_kind(SettlementKind::Refund, args.resolution_kind)?;
+    assert_ticket_binding(
+        &ctx.accounts.ticket_record,
+        args.instance_id,
+        args.ticket_id,
+    )?;
+    require_keys_eq!(
+        args.refund_mint,
+        ctx.accounts.ticket_record.entry_mint,
+        GamingStarsError::InvalidInsuranceMint
+    );
+    require!(
+        args.amount == ctx.accounts.ticket_record.principal_amount,
+        GamingStarsError::InvalidAmount
+    );
     require!(
         ctx.accounts.active_entry.instance_id == args.instance_id,
         GamingStarsError::InvalidAmount
@@ -343,7 +373,11 @@ pub fn settle_refund_handler(ctx: Context<SettleRefund>, args: SettleRefundArgs)
         &ctx.accounts.beneficiary_token_account,
     )?;
 
-    mark_ticket_refunded(&mut ctx.accounts.ticket_record, now_ts, args.resolution_kind)?;
+    mark_ticket_refunded(
+        &mut ctx.accounts.ticket_record,
+        now_ts,
+        args.resolution_kind,
+    )?;
     write_receipt(
         &mut ctx.accounts.settlement_receipt,
         args.settlement_id,
@@ -375,6 +409,17 @@ pub fn settle_forfeit_handler<'info>(
         ctx.accounts.active_entry.instance_id == args.instance_id,
         GamingStarsError::InvalidAmount
     );
+    assert_resolution_kind(SettlementKind::Forfeit, args.resolution_kind)?;
+    assert_ticket_binding(
+        &ctx.accounts.ticket_record,
+        args.instance_id,
+        args.ticket_id,
+    )?;
+    require!(
+        checked_legs_total(&args.legs)?
+            <= expected_ticket_payout(&ctx.accounts.ticket_record, &ctx.accounts.instance)?,
+        GamingStarsError::InvalidAmount
+    );
     require_keys_eq!(
         ctx.accounts.active_entry.owner,
         ctx.accounts.ticket_record.owner,
@@ -388,7 +433,7 @@ pub fn settle_forfeit_handler<'info>(
         &ctx.accounts.token_program,
         &args.legs,
         ctx.remaining_accounts,
-        None,
+        Some(ctx.accounts.factory_state.dev_wallet),
     )?;
 
     mark_ticket_forfeited(
@@ -429,6 +474,25 @@ pub fn settle_insured_expiry_handler<'info>(
         args.beneficiary,
         GamingStarsError::InvalidBeneficiary
     );
+    assert_resolution_kind(SettlementKind::InsuredExpiry, args.resolution_kind)?;
+    assert_ticket_binding(
+        &ctx.accounts.ticket_record,
+        args.instance_id,
+        args.ticket_id,
+    )?;
+    require_keys_eq!(
+        args.refund_mint,
+        ctx.accounts.ticket_record.entry_mint,
+        GamingStarsError::InvalidInsuranceMint
+    );
+    require!(
+        args.refund_amount == ctx.accounts.ticket_record.principal_amount,
+        GamingStarsError::InvalidAmount
+    );
+    require!(
+        checked_legs_total(&args.legs)? <= ctx.accounts.ticket_record.principal_amount,
+        GamingStarsError::InvalidAmount
+    );
     require!(
         ctx.accounts.active_entry.instance_id == args.instance_id,
         GamingStarsError::InvalidAmount
@@ -450,7 +514,7 @@ pub fn settle_insured_expiry_handler<'info>(
         &ctx.accounts.token_program,
         &args.legs,
         ctx.remaining_accounts,
-        None,
+        Some(ctx.accounts.factory_state.dev_wallet),
     )?;
 
     execute_refund_transfer(
@@ -466,7 +530,11 @@ pub fn settle_insured_expiry_handler<'info>(
         &ctx.accounts.beneficiary_token_account,
     )?;
 
-    mark_ticket_refunded(&mut ctx.accounts.ticket_record, now_ts, args.resolution_kind)?;
+    mark_ticket_refunded(
+        &mut ctx.accounts.ticket_record,
+        now_ts,
+        args.resolution_kind,
+    )?;
     write_receipt(
         &mut ctx.accounts.settlement_receipt,
         args.settlement_id,
@@ -514,7 +582,11 @@ pub fn settle_users_batch_handler<'info>(
 
         let (expected_ticket, _) =
             crate::state::derive_ticket_record(ctx.program_id, &instance_key, &item.owner);
-        require_keys_eq!(expected_ticket, ticket_ai.key(), GamingStarsError::VaultMismatch);
+        require_keys_eq!(
+            expected_ticket,
+            ticket_ai.key(),
+            GamingStarsError::VaultMismatch
+        );
 
         let mut ticket_record = Account::<TicketRecord>::try_from(ticket_ai)?;
         let active_entry = Account::<ActiveEntry>::try_from(active_entry_ai)?;
@@ -534,6 +606,8 @@ pub fn settle_users_batch_handler<'info>(
             ticket_record.owner,
             GamingStarsError::VaultMismatch
         );
+        assert_ticket_binding(&ticket_record, args.instance_id, item.ticket_id)?;
+        assert_resolution_kind(item.kind, item.resolution_kind)?;
 
         match item.kind {
             SettlementKind::Payout => {
@@ -544,6 +618,11 @@ pub fn settle_users_batch_handler<'info>(
                     ticket_record.owner,
                     beneficiary,
                     GamingStarsError::InvalidBeneficiary
+                );
+                require!(
+                    checked_legs_total(&item.legs)?
+                        == expected_ticket_payout(&ticket_record, &ctx.accounts.instance)?,
+                    GamingStarsError::InvalidAmount
                 );
 
                 execute_treasury_legs_with_cursor(
@@ -588,6 +667,15 @@ pub fn settle_users_batch_handler<'info>(
                     beneficiary,
                     GamingStarsError::InvalidBeneficiary
                 );
+                require_keys_eq!(
+                    refund_mint,
+                    ticket_record.entry_mint,
+                    GamingStarsError::InvalidInsuranceMint
+                );
+                require!(
+                    refund_amount == ticket_record.principal_amount,
+                    GamingStarsError::InvalidAmount
+                );
                 let refund_mint_ai = take_account(ctx.remaining_accounts, &mut cursor)?;
                 let global_vault_ai = take_account(ctx.remaining_accounts, &mut cursor)?;
                 let beneficiary_ata_ai = take_account(ctx.remaining_accounts, &mut cursor)?;
@@ -627,6 +715,11 @@ pub fn settle_users_batch_handler<'info>(
                 )?;
             }
             SettlementKind::Forfeit => {
+                require!(
+                    checked_legs_total(&item.legs)?
+                        <= expected_ticket_payout(&ticket_record, &ctx.accounts.instance)?,
+                    GamingStarsError::InvalidAmount
+                );
                 execute_treasury_legs_with_cursor(
                     ctx.program_id,
                     &instance_key,
@@ -635,7 +728,7 @@ pub fn settle_users_batch_handler<'info>(
                     &item.legs,
                     ctx.remaining_accounts,
                     &mut cursor,
-                    None,
+                    Some(ctx.accounts.factory_state.dev_wallet),
                 )?;
 
                 mark_ticket_forfeited(&mut ticket_record, now_ts, item.resolution_kind)?;
@@ -654,10 +747,7 @@ pub fn settle_users_batch_handler<'info>(
                 )?;
             }
             SettlementKind::InsuredExpiry => {
-                require!(
-                    ticket_record.insured,
-                    GamingStarsError::TicketNotInsured
-                );
+                require!(ticket_record.insured, GamingStarsError::TicketNotInsured);
 
                 let beneficiary = item
                     .beneficiary
@@ -666,6 +756,10 @@ pub fn settle_users_batch_handler<'info>(
                     ticket_record.owner,
                     beneficiary,
                     GamingStarsError::InvalidBeneficiary
+                );
+                require!(
+                    checked_legs_total(&item.legs)? <= ticket_record.principal_amount,
+                    GamingStarsError::InvalidAmount
                 );
 
                 execute_treasury_legs_with_cursor(
@@ -676,7 +770,7 @@ pub fn settle_users_batch_handler<'info>(
                     &item.legs,
                     ctx.remaining_accounts,
                     &mut cursor,
-                    None,
+                    Some(ctx.accounts.factory_state.dev_wallet),
                 )?;
 
                 let refund_mint = item
@@ -685,6 +779,15 @@ pub fn settle_users_batch_handler<'info>(
                 let refund_amount = item
                     .refund_amount
                     .ok_or(error!(GamingStarsError::InvalidAmount))?;
+                require_keys_eq!(
+                    refund_mint,
+                    ticket_record.entry_mint,
+                    GamingStarsError::InvalidInsuranceMint
+                );
+                require!(
+                    refund_amount == ticket_record.principal_amount,
+                    GamingStarsError::InvalidAmount
+                );
 
                 let refund_mint_ai = take_account(ctx.remaining_accounts, &mut cursor)?;
                 let global_vault_ai = take_account(ctx.remaining_accounts, &mut cursor)?;
@@ -758,7 +861,10 @@ fn execute_treasury_legs<'info>(
         &mut cursor,
         beneficiary,
     )?;
-    require!(cursor == remaining_accounts.len(), GamingStarsError::InvalidAmount);
+    require!(
+        cursor == remaining_accounts.len(),
+        GamingStarsError::InvalidAmount
+    );
     Ok(())
 }
 
@@ -803,14 +909,22 @@ fn execute_treasury_legs_with_cursor<'info>(
         let destination_ata = InterfaceAccount::<TokenAccount>::try_from(destination_ata_ai)?;
 
         require_keys_eq!(transfer_mint.key(), leg.mint, GamingStarsError::InvalidMint);
-        require_keys_eq!(source_vault.key(), leg.source_vault, GamingStarsError::VaultMismatch);
+        require_keys_eq!(
+            source_vault.key(),
+            leg.source_vault,
+            GamingStarsError::VaultMismatch
+        );
         require_keys_eq!(
             destination_ata.key(),
             leg.destination_ata,
             GamingStarsError::VaultMismatch
         );
         require_keys_eq!(source_vault.mint, leg.mint, GamingStarsError::InvalidMint);
-        require_keys_eq!(destination_ata.mint, leg.mint, GamingStarsError::InvalidMint);
+        require_keys_eq!(
+            destination_ata.mint,
+            leg.mint,
+            GamingStarsError::InvalidMint
+        );
         if let Some(expected_beneficiary) = beneficiary {
             require_keys_eq!(
                 destination_ata.owner,
@@ -928,7 +1042,8 @@ fn create_settlement_receipt<'info>(
     executor: Pubkey,
     executed_at: i64,
 ) -> Result<()> {
-    let (expected_receipt, bump) = crate::state::derive_settlement_receipt(program_id, &settlement_id);
+    let (expected_receipt, bump) =
+        crate::state::derive_settlement_receipt(program_id, &settlement_id);
     require_keys_eq!(
         expected_receipt,
         receipt_account.key(),
@@ -992,6 +1107,46 @@ fn take_account<'info>(
     Ok(account)
 }
 
+fn assert_ticket_binding(ticket: &TicketRecord, instance_id: u64, ticket_id: u64) -> Result<()> {
+    require!(
+        ticket.instance_id == instance_id && ticket.ticket_id == ticket_id,
+        GamingStarsError::InvalidAmount
+    );
+    Ok(())
+}
+
+fn checked_legs_total(legs: &[TransferLeg]) -> Result<u64> {
+    legs.iter().try_fold(0u64, |total, leg| {
+        total
+            .checked_add(leg.amount)
+            .ok_or(error!(GamingStarsError::ArithmeticOverflow))
+    })
+}
+
+fn expected_ticket_payout(ticket: &TicketRecord, instance: &GameInstance) -> Result<u64> {
+    let numerator = ticket
+        .principal_amount
+        .checked_mul(u64::from(instance.payout_ratio_num))
+        .ok_or(error!(GamingStarsError::ArithmeticOverflow))?;
+    numerator
+        .checked_div(u64::from(instance.payout_ratio_den))
+        .ok_or(error!(GamingStarsError::InvalidAmount))
+}
+
+fn assert_resolution_kind(kind: SettlementKind, resolution: ResolutionKind) -> Result<()> {
+    let valid = match kind {
+        SettlementKind::Payout => resolution == ResolutionKind::Win,
+        SettlementKind::Refund | SettlementKind::InsuredExpiry => {
+            resolution == ResolutionKind::Timeout
+        }
+        SettlementKind::Forfeit => {
+            resolution == ResolutionKind::Loss || resolution == ResolutionKind::Timeout
+        }
+    };
+    require!(valid, GamingStarsError::InvalidResolutionKind);
+    Ok(())
+}
+
 fn write_receipt(
     receipt: &mut Account<SettlementReceipt>,
     settlement_id: [u8; 32],
@@ -1011,4 +1166,100 @@ fn write_receipt(
     receipt.executor = executor;
     receipt.executed_at = executed_at;
     receipt.bump = bump;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::state::{EntryMode, InstanceStatus, TicketStatus};
+
+    fn ticket(principal_amount: u64) -> TicketRecord {
+        TicketRecord {
+            instance_id: 7,
+            ticket_id: 42,
+            owner: Pubkey::new_unique(),
+            entry_mint: Pubkey::new_unique(),
+            entry_mode: EntryMode::Paid,
+            paid_by: Pubkey::new_unique(),
+            principal_amount,
+            insured: false,
+            created_at: 0,
+            status: TicketStatus::Active,
+            resolved_at: None,
+            resolution_kind: None,
+            external_ref: None,
+            bump: 0,
+        }
+    }
+
+    fn instance(payout_ratio_num: u16, payout_ratio_den: u16) -> GameInstance {
+        GameInstance {
+            instance_id: 7,
+            status: InstanceStatus::Active,
+            ticket_price: 11_000_000,
+            entry_fee: 0,
+            insurance_premium: 0,
+            max_insured_tickets: 0,
+            insured_tickets_count: 0,
+            payout_ratio_num,
+            payout_ratio_den,
+            accepted_mints: vec![],
+            insurance_mints: vec![],
+            last_activity_ts: 0,
+            game_duration_secs: 1,
+            user_ttl_secs: 1,
+            pause_started_at: None,
+            cumulative_paused_secs: 0,
+            next_ticket_id: 0,
+            created_at: 0,
+            updated_at: 0,
+            bump: 0,
+        }
+    }
+
+    #[test]
+    fn binds_settlement_to_the_exact_ticket() {
+        let ticket = ticket(11_000_000);
+        assert!(assert_ticket_binding(&ticket, 7, 42).is_ok());
+        assert!(assert_ticket_binding(&ticket, 7, 43).is_err());
+        assert!(assert_ticket_binding(&ticket, 8, 42).is_err());
+    }
+
+    #[test]
+    fn calculates_and_checks_settlement_totals_safely() {
+        let ticket = ticket(11_000_000);
+        assert_eq!(
+            expected_ticket_payout(&ticket, &instance(2, 1)).unwrap(),
+            22_000_000
+        );
+        assert!(expected_ticket_payout(&ticket, &instance(2, 0)).is_err());
+
+        let legs = vec![
+            TransferLeg {
+                mint: Pubkey::new_unique(),
+                amount: u64::MAX,
+                source_vault: Pubkey::new_unique(),
+                destination_ata: Pubkey::new_unique(),
+            },
+            TransferLeg {
+                mint: Pubkey::new_unique(),
+                amount: 1,
+                source_vault: Pubkey::new_unique(),
+                destination_ata: Pubkey::new_unique(),
+            },
+        ];
+        assert!(checked_legs_total(&legs).is_err());
+    }
+
+    #[test]
+    fn rejects_mismatched_resolution_kinds() {
+        assert!(assert_resolution_kind(SettlementKind::Payout, ResolutionKind::Win).is_ok());
+        assert!(assert_resolution_kind(SettlementKind::Payout, ResolutionKind::Loss).is_err());
+        assert!(
+            assert_resolution_kind(SettlementKind::InsuredExpiry, ResolutionKind::Timeout).is_ok()
+        );
+        assert!(
+            assert_resolution_kind(SettlementKind::InsuredExpiry, ResolutionKind::Win).is_err()
+        );
+    }
 }
