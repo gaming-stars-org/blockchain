@@ -9,7 +9,7 @@ pub use constants::*;
 pub use instructions::*;
 pub use state::*;
 
-declare_id!("5X2xYZ1oAebuc8NNMHa3LNgATow8QoFPuFraji93psJp");
+declare_id!("4UWTDFzrjkXNFsmmnwjiDRi8TFmHJewCRtn76tRBmSgQ");
 
 #[program]
 pub mod gaming_stars {
