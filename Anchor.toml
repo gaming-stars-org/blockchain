@@ -6,10 +6,10 @@ resolution = true
 skip-lint = false
 
 [programs.localnet]
-gaming_stars = "J2qw8a3eVWyfpaKhugKSCszEbMwudatPv9M29dauR1qK"
+gaming_stars = "59PxgpDXdKNDLWLz6bL8KkQupwCv5BybJSB1KSNmpaPj"
 
 [programs.devnet]
-gaming_stars = "J2qw8a3eVWyfpaKhugKSCszEbMwudatPv9M29dauR1qK"
+gaming_stars = "59PxgpDXdKNDLWLz6bL8KkQupwCv5BybJSB1KSNmpaPj"
 
 [registry]
 url = "https://api.apr.dev"
