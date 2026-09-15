@@ -68,4 +68,8 @@ pub enum GamingStarsError {
     OperatorNonceNotExpired,
     #[msg("Invalid resolution kind for settlement")]
     InvalidResolutionKind,
+    #[msg("Invalid creator-game configuration")]
+    InvalidCreatorConfig,
+    #[msg("Invalid creator revenue split account")]
+    InvalidCreatorRevenueSplit,
 }

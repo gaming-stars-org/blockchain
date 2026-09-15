@@ -12,6 +12,85 @@ import {
 import { buyTicketViaProof } from "../helpers/operator-proof";
 
 describe("settle_forfeit", () => {
+  it("creator game: splits lost principal 90% to creator and 10% to Just2More", async () => {
+    const fx = await setupBuyTicketFixture({ creatorGame: true });
+    await buyTicketViaProof(fx);
+
+    const creatorBefore = await tokenAmount(
+      fx.client,
+      fx.creatorTokenAccounts[0]
+    );
+    const devBefore = await tokenAmount(fx.client, fx.devTokenAccounts[0]);
+    const creatorAmount = Math.floor((fx.ticketPrice * 90) / 100);
+    const platformAmount = fx.ticketPrice - creatorAmount;
+    const settlementId = settlementSeed(40);
+
+    await fx.program.methods
+      .settleForfeit({
+        settlementId,
+        instanceId: fx.instanceId,
+        ticketId: new BN(0),
+        owner: fx.user.publicKey,
+        legs: [
+          {
+            mint: fx.mints[0].publicKey,
+            amount: new BN(creatorAmount),
+            sourceVault: fx.treasuryVaults[0],
+            destinationAta: fx.creatorTokenAccounts[0],
+          },
+          {
+            mint: fx.mints[0].publicKey,
+            amount: new BN(platformAmount),
+            sourceVault: fx.treasuryVaults[0],
+            destinationAta: fx.devTokenAccounts[0],
+          },
+        ],
+        resolutionKind: { loss: {} },
+        payloadHash: settlementId,
+      } as any)
+      .accounts({
+        operator: fx.operator.publicKey,
+        factoryState: fx.factoryStatePda,
+        instance: fx.instancePda,
+        ticketRecord: ticketPda(
+          fx.program.programId,
+          fx.instancePda,
+          fx.user.publicKey
+        ),
+        activeEntry: activeEntryPda(
+          fx.program.programId,
+          fx.instancePda,
+          fx.user.publicKey
+        ),
+        settlementReceipt: settlementReceiptPda(fx.program.programId, 40),
+        instanceAuthority: fx.instanceAuthorityPda,
+        tokenProgram: TOKEN_PROGRAM_ID,
+        systemProgram: SystemProgram.programId,
+      } as any)
+      .remainingAccounts([
+        { pubkey: fx.mints[0].publicKey, isSigner: false, isWritable: false },
+        { pubkey: fx.treasuryVaults[0], isSigner: false, isWritable: true },
+        {
+          pubkey: fx.creatorTokenAccounts[0],
+          isSigner: false,
+          isWritable: true,
+        },
+        { pubkey: fx.mints[0].publicKey, isSigner: false, isWritable: false },
+        { pubkey: fx.treasuryVaults[0], isSigner: false, isWritable: true },
+        { pubkey: fx.devTokenAccounts[0], isSigner: false, isWritable: true },
+      ])
+      .signers([fx.operator])
+      .rpc();
+
+    expect(await tokenAmount(fx.client, fx.creatorTokenAccounts[0])).toBe(
+      creatorBefore + BigInt(creatorAmount)
+    );
+    expect(await tokenAmount(fx.client, fx.devTokenAccounts[0])).toBe(
+      devBefore + BigInt(platformAmount)
+    );
+    expect(await tokenAmount(fx.client, fx.treasuryVaults[0])).toBe(BigInt(0));
+  });
+
   it("moves treasury funds across multiple legs and marks forfeited", async () => {
     const fx = await setupBuyTicketFixture();
 
@@ -58,8 +137,16 @@ describe("settle_forfeit", () => {
         operator: fx.operator.publicKey,
         factoryState: fx.factoryStatePda,
         instance: fx.instancePda,
-        ticketRecord: ticketPda(fx.program.programId, fx.instancePda, fx.user.publicKey),
-        activeEntry: activeEntryPda(fx.program.programId, fx.instancePda, fx.user.publicKey),
+        ticketRecord: ticketPda(
+          fx.program.programId,
+          fx.instancePda,
+          fx.user.publicKey
+        ),
+        activeEntry: activeEntryPda(
+          fx.program.programId,
+          fx.instancePda,
+          fx.user.publicKey
+        ),
         settlementReceipt: settlementReceiptPda(fx.program.programId, 41),
         instanceAuthority: fx.instanceAuthorityPda,
         tokenProgram: TOKEN_PROGRAM_ID,
@@ -107,8 +194,16 @@ describe("settle_forfeit", () => {
         operator: fx.operator.publicKey,
         factoryState: fx.factoryStatePda,
         instance: fx.instancePda,
-        ticketRecord: ticketPda(fx.program.programId, fx.instancePda, fx.user.publicKey),
-        activeEntry: activeEntryPda(fx.program.programId, fx.instancePda, fx.user.publicKey),
+        ticketRecord: ticketPda(
+          fx.program.programId,
+          fx.instancePda,
+          fx.user.publicKey
+        ),
+        activeEntry: activeEntryPda(
+          fx.program.programId,
+          fx.instancePda,
+          fx.user.publicKey
+        ),
         settlementReceipt: settlementReceiptPda(fx.program.programId, 42),
         instanceAuthority: fx.instanceAuthorityPda,
         tokenProgram: TOKEN_PROGRAM_ID,
@@ -118,7 +213,11 @@ describe("settle_forfeit", () => {
       .signers([fx.operator])
       .rpc();
 
-    expect(await tokenAmount(fx.client, fx.devTokenAccounts[0])).toBe(devBefore);
-    expect(await tokenAmount(fx.client, fx.treasuryVaults[0])).toBe(vaultBefore);
+    expect(await tokenAmount(fx.client, fx.devTokenAccounts[0])).toBe(
+      devBefore
+    );
+    expect(await tokenAmount(fx.client, fx.treasuryVaults[0])).toBe(
+      vaultBefore
+    );
   });
 });

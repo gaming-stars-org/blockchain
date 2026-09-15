@@ -46,7 +46,10 @@ describe("vault initialization", () => {
   });
 
   it("allows deploying a second instance with same mint without re-creating GLV", async () => {
-    const fx = await setupBuyTicketFixture({ acceptedMintsCount: 1, insuranceMintIndexes: [0] });
+    const fx = await setupBuyTicketFixture({
+      acceptedMintsCount: 1,
+      insuranceMintIndexes: [0],
+    });
     const mint = fx.mints[0].publicKey;
     const glvBefore = await tokenAmount(fx.client, fx.globalLiquidityVaults[0]);
 
@@ -77,6 +80,7 @@ describe("vault initialization", () => {
         userTtlSecs: new BN(300),
         acceptedMints: [mint],
         insuranceMints: [mint],
+        creatorWallet: null,
       } as any)
       .accounts({
         authority: fx.owner.publicKey,
@@ -90,7 +94,11 @@ describe("vault initialization", () => {
       .remainingAccounts([
         { pubkey: mint, isSigner: false, isWritable: false },
         { pubkey: treasuryVault2, isSigner: false, isWritable: true },
-        { pubkey: fx.globalLiquidityVaults[0], isSigner: false, isWritable: true },
+        {
+          pubkey: fx.globalLiquidityVaults[0],
+          isSigner: false,
+          isWritable: true,
+        },
       ])
       .signers([fx.owner])
       .rpc();

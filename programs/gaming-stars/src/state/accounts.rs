@@ -79,6 +79,8 @@ pub struct GameInstance {
     pub payout_ratio_den: u16,
     pub accepted_mints: Vec<Pubkey>,
     pub insurance_mints: Vec<Pubkey>,
+    /// Creator revenue recipient. Empty for Just2More-owned pools.
+    pub creator_wallet: Pubkey,
     pub last_activity_ts: i64,
     pub game_duration_secs: i64,
     pub user_ttl_secs: i64,
@@ -105,6 +107,7 @@ impl GameInstance {
         + (MAX_ACCEPTED_MINTS * 32)
         + 4
         + (MAX_INSURANCE_MINTS * 32)
+        + 32
         + 8
         + 8
         + 8

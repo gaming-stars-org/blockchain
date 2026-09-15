@@ -135,9 +135,21 @@ export function buyTicketAccounts(
     user: fx.user.publicKey,
     factoryState: fx.factoryStatePda,
     instance: fx.instancePda,
-    ticketRecord: ticketPda(fx.program.programId, fx.instancePda, fx.user.publicKey),
-    activeEntry: activeEntryPda(fx.program.programId, fx.instancePda, fx.user.publicKey),
-    operatorNonce: operatorNoncePda(fx.program.programId, fx.user.publicKey, nonce),
+    ticketRecord: ticketPda(
+      fx.program.programId,
+      fx.instancePda,
+      fx.user.publicKey
+    ),
+    activeEntry: activeEntryPda(
+      fx.program.programId,
+      fx.instancePda,
+      fx.user.publicKey
+    ),
+    operatorNonce: operatorNoncePda(
+      fx.program.programId,
+      fx.user.publicKey,
+      nonce
+    ),
     entryMint: fx.mints[mintIndex].publicKey,
     payerEntryTokenAccount: fx.userTokenAccounts[mintIndex],
     treasuryVault: fx.treasuryVaults[mintIndex],
@@ -166,7 +178,7 @@ export async function buildBuyTicketIx(
   mintIndex = 0
 ): Promise<TransactionInstruction> {
   const nonce = args.nonce ?? Buffer.alloc(16);
-  return fx.program.methods
+  const builder = fx.program.methods
     .buyTicket({
       entryMode: { paid: {} },
       entryMint: args.entryMint,
@@ -176,8 +188,17 @@ export async function buildBuyTicketIx(
       externalRef: args.externalRef ?? null,
       nonce: Array.from(nonce),
     } as any)
-    .accounts(buyTicketAccounts(fx, mintIndex, nonce))
-    .instruction();
+    .accounts(buyTicketAccounts(fx, mintIndex, nonce));
+  if (fx.creatorWallet) {
+    builder.remainingAccounts([
+      {
+        pubkey: fx.creatorTokenAccounts[mintIndex],
+        isSigner: false,
+        isWritable: true,
+      },
+    ]);
+  }
+  return builder.instruction();
 }
 
 /**
@@ -237,7 +258,7 @@ export async function buyTicketViaProof(
     nonce,
   });
   const edIx = validEd25519Ix(fx.operator.secretKey, payload);
-  const buyIx = await fx.program.methods
+  const buyBuilder = fx.program.methods
     .buyTicket({
       entryMode: { paid: {} },
       entryMint: mint,
@@ -251,9 +272,21 @@ export async function buyTicketViaProof(
       user: user.publicKey,
       factoryState: fx.factoryStatePda,
       instance: fx.instancePda,
-      ticketRecord: ticketPda(fx.program.programId, fx.instancePda, user.publicKey),
-      activeEntry: activeEntryPda(fx.program.programId, fx.instancePda, user.publicKey),
-      operatorNonce: operatorNoncePda(fx.program.programId, user.publicKey, nonce),
+      ticketRecord: ticketPda(
+        fx.program.programId,
+        fx.instancePda,
+        user.publicKey
+      ),
+      activeEntry: activeEntryPda(
+        fx.program.programId,
+        fx.instancePda,
+        user.publicKey
+      ),
+      operatorNonce: operatorNoncePda(
+        fx.program.programId,
+        user.publicKey,
+        nonce
+      ),
       entryMint: mint,
       payerEntryTokenAccount: payerAta,
       treasuryVault: fx.treasuryVaults[mintIndex],
@@ -263,8 +296,17 @@ export async function buyTicketViaProof(
       tokenProgram: TOKEN_PROGRAM_ID,
       systemProgram: SystemProgram.programId,
       instructionSysvar: SYSVAR_INSTRUCTIONS_PUBKEY,
-    } as any)
-    .instruction();
+    } as any);
+  if (fx.creatorWallet) {
+    buyBuilder.remainingAccounts([
+      {
+        pubkey: fx.creatorTokenAccounts[mintIndex],
+        isSigner: false,
+        isWritable: true,
+      },
+    ]);
+  }
+  const buyIx = await buyBuilder.instruction();
 
   const tx = new Transaction().add(edIx).add(buyIx);
   return (fx.program.provider as any).sendAndConfirm(tx, [user]);

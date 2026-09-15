@@ -10,8 +10,8 @@ use anchor_spl::token_interface::{
 
 use crate::{
     constants::{
-        FACTORY_STATE_SEED, GLOBAL_LIQUIDITY_VAULT_SEED, INSTANCE_AUTHORITY_SEED, INSTANCE_SEED,
-        MAX_ACCEPTED_MINTS, MAX_INSURANCE_MINTS, TREASURY_VAULT_SEED,
+        EMPTY_PUBKEY, FACTORY_STATE_SEED, GLOBAL_LIQUIDITY_VAULT_SEED, INSTANCE_AUTHORITY_SEED,
+        INSTANCE_SEED, MAX_ACCEPTED_MINTS, MAX_INSURANCE_MINTS, TREASURY_VAULT_SEED,
     },
     errors::GamingStarsError,
     instructions::guards,
@@ -34,6 +34,8 @@ pub struct DeployInstanceArgs {
     pub user_ttl_secs: i64,
     pub accepted_mints: Vec<Pubkey>,
     pub insurance_mints: Vec<Pubkey>,
+    /// Set for community-created pools; omitted for Just2More-owned pools.
+    pub creator_wallet: Option<Pubkey>,
 }
 
 #[derive(Accounts)]
@@ -95,6 +97,15 @@ pub fn deploy_handler<'info>(
         all_unique(&args.insurance_mints),
         GamingStarsError::InvalidInsuranceMint
     );
+    if let Some(creator_wallet) = args.creator_wallet {
+        require!(
+            creator_wallet != EMPTY_PUBKEY
+                && creator_wallet != ctx.accounts.factory_state.dev_wallet
+                && args.entry_fee >= 10
+                && args.ticket_price >= 10,
+            GamingStarsError::InvalidCreatorConfig
+        );
+    }
     require!(
         ctx.remaining_accounts.len() == args.accepted_mints.len() * 3,
         GamingStarsError::InvalidMint
@@ -132,6 +143,7 @@ pub fn deploy_handler<'info>(
     let accepted_mints = args.accepted_mints.clone();
     instance.accepted_mints = accepted_mints.clone();
     instance.insurance_mints = args.insurance_mints;
+    instance.creator_wallet = args.creator_wallet.unwrap_or(EMPTY_PUBKEY);
     instance.last_activity_ts = now_ts;
     instance.game_duration_secs = args.game_duration_secs;
     instance.user_ttl_secs = args.user_ttl_secs;

@@ -9,8 +9,9 @@ use anchor_spl::token_interface::{
 
 use crate::{
     constants::{
-        ACTIVE_ENTRY_SEED, INSTANCE_AUTHORITY_SEED, INSTANCE_SEED, LIQUIDITY_AUTHORITY_SEED,
-        SETTLEMENT_RECEIPT_SEED, TICKET_RECORD_SEED,
+        ACTIVE_ENTRY_SEED, BPS_DENOMINATOR, CREATOR_PLATFORM_FEE_BPS, EMPTY_PUBKEY,
+        INSTANCE_AUTHORITY_SEED, INSTANCE_SEED, LIQUIDITY_AUTHORITY_SEED, SETTLEMENT_RECEIPT_SEED,
+        TICKET_RECORD_SEED,
     },
     errors::GamingStarsError,
     instructions::{guards, vaults},
@@ -415,11 +416,23 @@ pub fn settle_forfeit_handler<'info>(
         args.instance_id,
         args.ticket_id,
     )?;
-    require!(
-        checked_legs_total(&args.legs)?
-            <= expected_ticket_payout(&ctx.accounts.ticket_record, &ctx.accounts.instance)?,
-        GamingStarsError::InvalidAmount
-    );
+    let creator_game = ctx.accounts.instance.creator_wallet != EMPTY_PUBKEY;
+    if creator_game {
+        assert_creator_revenue_legs(
+            ctx.program_id,
+            &ctx.accounts.instance,
+            &ctx.accounts.ticket_record,
+            ctx.accounts.factory_state.dev_wallet,
+            &args.legs,
+            ctx.remaining_accounts,
+        )?;
+    } else {
+        require!(
+            checked_legs_total(&args.legs)?
+                <= expected_ticket_payout(&ctx.accounts.ticket_record, &ctx.accounts.instance)?,
+            GamingStarsError::InvalidAmount
+        );
+    }
     require_keys_eq!(
         ctx.accounts.active_entry.owner,
         ctx.accounts.ticket_record.owner,
@@ -433,7 +446,11 @@ pub fn settle_forfeit_handler<'info>(
         &ctx.accounts.token_program,
         &args.legs,
         ctx.remaining_accounts,
-        Some(ctx.accounts.factory_state.dev_wallet),
+        if creator_game {
+            None
+        } else {
+            Some(ctx.accounts.factory_state.dev_wallet)
+        },
     )?;
 
     mark_ticket_forfeited(
@@ -489,10 +506,22 @@ pub fn settle_insured_expiry_handler<'info>(
         args.refund_amount == ctx.accounts.ticket_record.principal_amount,
         GamingStarsError::InvalidAmount
     );
-    require!(
-        checked_legs_total(&args.legs)? <= ctx.accounts.ticket_record.principal_amount,
-        GamingStarsError::InvalidAmount
-    );
+    let creator_game = ctx.accounts.instance.creator_wallet != EMPTY_PUBKEY;
+    if creator_game {
+        assert_creator_revenue_legs(
+            ctx.program_id,
+            &ctx.accounts.instance,
+            &ctx.accounts.ticket_record,
+            ctx.accounts.factory_state.dev_wallet,
+            &args.legs,
+            ctx.remaining_accounts,
+        )?;
+    } else {
+        require!(
+            checked_legs_total(&args.legs)? <= ctx.accounts.ticket_record.principal_amount,
+            GamingStarsError::InvalidAmount
+        );
+    }
     require!(
         ctx.accounts.active_entry.instance_id == args.instance_id,
         GamingStarsError::InvalidAmount
@@ -514,7 +543,11 @@ pub fn settle_insured_expiry_handler<'info>(
         &ctx.accounts.token_program,
         &args.legs,
         ctx.remaining_accounts,
-        Some(ctx.accounts.factory_state.dev_wallet),
+        if creator_game {
+            None
+        } else {
+            Some(ctx.accounts.factory_state.dev_wallet)
+        },
     )?;
 
     execute_refund_transfer(
@@ -561,6 +594,13 @@ pub fn settle_users_batch_handler<'info>(
     require!(
         ctx.accounts.instance.instance_id == args.instance_id,
         GamingStarsError::InvalidAmount
+    );
+    // Creator revenue has two destinations and therefore uses the individually
+    // validated settlement instructions. This prevents the generic batch path
+    // from bypassing the 90/10 split.
+    require!(
+        ctx.accounts.instance.creator_wallet == EMPTY_PUBKEY,
+        GamingStarsError::InvalidCreatorRevenueSplit
     );
     require!(!args.items.is_empty(), GamingStarsError::InvalidAmount);
 
@@ -1123,6 +1163,90 @@ fn checked_legs_total(legs: &[TransferLeg]) -> Result<u64> {
     })
 }
 
+fn creator_revenue_split(amount: u64) -> Result<(u64, u64)> {
+    let platform_amount = amount
+        .checked_mul(CREATOR_PLATFORM_FEE_BPS)
+        .ok_or(error!(GamingStarsError::ArithmeticOverflow))?
+        .checked_div(BPS_DENOMINATOR)
+        .ok_or(error!(GamingStarsError::ArithmeticOverflow))?;
+    let creator_amount = amount
+        .checked_sub(platform_amount)
+        .ok_or(error!(GamingStarsError::ArithmeticOverflow))?;
+    require!(
+        platform_amount > 0 && creator_amount > 0,
+        GamingStarsError::InvalidCreatorRevenueSplit
+    );
+    Ok((creator_amount, platform_amount))
+}
+
+fn assert_creator_revenue_legs(
+    program_id: &Pubkey,
+    instance: &GameInstance,
+    ticket: &TicketRecord,
+    platform_wallet: Pubkey,
+    legs: &[TransferLeg],
+    remaining_accounts: &[AccountInfo],
+) -> Result<()> {
+    require!(
+        instance.creator_wallet != EMPTY_PUBKEY && legs.len() == 2,
+        GamingStarsError::InvalidCreatorRevenueSplit
+    );
+    require!(
+        remaining_accounts.len() == 6,
+        GamingStarsError::InvalidCreatorRevenueSplit
+    );
+
+    let (creator_amount, platform_amount) = creator_revenue_split(ticket.principal_amount)?;
+    let expected = [
+        (instance.creator_wallet, creator_amount),
+        (platform_wallet, platform_amount),
+    ];
+    let instance_key = crate::state::derive_game_instance(program_id, instance.instance_id).0;
+    let expected_vault =
+        crate::state::derive_treasury_vault(program_id, &instance_key, &ticket.entry_mint).0;
+
+    for (index, (expected_owner, expected_amount)) in expected.iter().enumerate() {
+        let leg = &legs[index];
+        require_keys_eq!(
+            leg.mint,
+            ticket.entry_mint,
+            GamingStarsError::InvalidCreatorRevenueSplit
+        );
+        require_keys_eq!(
+            leg.source_vault,
+            expected_vault,
+            GamingStarsError::InvalidCreatorRevenueSplit
+        );
+        require!(
+            leg.amount == *expected_amount,
+            GamingStarsError::InvalidCreatorRevenueSplit
+        );
+
+        let destination = &remaining_accounts[index * 3 + 2];
+        require_keys_eq!(
+            destination.key(),
+            leg.destination_ata,
+            GamingStarsError::InvalidCreatorRevenueSplit
+        );
+        let data = destination.try_borrow_data()?;
+        let mut data_slice: &[u8] = &data;
+        let token_account = TokenAccount::try_deserialize(&mut data_slice)
+            .map_err(|_| GamingStarsError::InvalidCreatorRevenueSplit)?;
+        require_keys_eq!(
+            token_account.owner,
+            *expected_owner,
+            GamingStarsError::InvalidCreatorRevenueSplit
+        );
+        require_keys_eq!(
+            token_account.mint,
+            ticket.entry_mint,
+            GamingStarsError::InvalidCreatorRevenueSplit
+        );
+    }
+
+    Ok(())
+}
+
 fn expected_ticket_payout(ticket: &TicketRecord, instance: &GameInstance) -> Result<u64> {
     let numerator = ticket
         .principal_amount
@@ -1205,6 +1329,7 @@ mod tests {
             payout_ratio_den,
             accepted_mints: vec![],
             insurance_mints: vec![],
+            creator_wallet: crate::constants::EMPTY_PUBKEY,
             last_activity_ts: 0,
             game_duration_secs: 1,
             user_ttl_secs: 1,

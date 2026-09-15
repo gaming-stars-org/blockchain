@@ -103,9 +103,18 @@ pub fn verify_and_extract(
     let ed_index_u16 =
         u16::try_from(ed_index).map_err(|_| error!(GamingStarsError::InvalidOperatorProof))?;
     let points_here = |idx: u16| idx == u16::MAX || idx == ed_index_u16;
-    require!(points_here(sig_ix_idx), GamingStarsError::InvalidOperatorProof);
-    require!(points_here(pk_ix_idx), GamingStarsError::InvalidOperatorProof);
-    require!(points_here(msg_ix_idx), GamingStarsError::InvalidOperatorProof);
+    require!(
+        points_here(sig_ix_idx),
+        GamingStarsError::InvalidOperatorProof
+    );
+    require!(
+        points_here(pk_ix_idx),
+        GamingStarsError::InvalidOperatorProof
+    );
+    require!(
+        points_here(msg_ix_idx),
+        GamingStarsError::InvalidOperatorProof
+    );
 
     let pk_end = pk_off
         .checked_add(PUBKEY_LEN)
@@ -117,8 +126,14 @@ pub fn verify_and_extract(
         .checked_add(msg_size)
         .ok_or(GamingStarsError::InvalidOperatorProof)?;
     require!(pk_end <= data.len(), GamingStarsError::InvalidOperatorProof);
-    require!(sig_end <= data.len(), GamingStarsError::InvalidOperatorProof);
-    require!(msg_end <= data.len(), GamingStarsError::InvalidOperatorProof);
+    require!(
+        sig_end <= data.len(),
+        GamingStarsError::InvalidOperatorProof
+    );
+    require!(
+        msg_end <= data.len(),
+        GamingStarsError::InvalidOperatorProof
+    );
     require!(
         msg_size == OperatorPayload::SIZE,
         GamingStarsError::InvalidOperatorProof

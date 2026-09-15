@@ -30,6 +30,7 @@ type FixtureConfig = {
   maxInsuredTickets?: number;
   acceptedMintsCount?: number;
   insuranceMintIndexes?: number[];
+  creatorGame?: boolean;
 };
 
 export type BuyTicketFixture = {
@@ -38,6 +39,7 @@ export type BuyTicketFixture = {
   owner: Keypair;
   operator: Keypair;
   devWallet: Keypair;
+  creatorWallet: Keypair | null;
   masterWallet: Keypair;
   user: Keypair;
   payerOperator: Keypair;
@@ -55,6 +57,7 @@ export type BuyTicketFixture = {
   userTokenAccounts: PublicKey[];
   operatorTokenAccounts: PublicKey[];
   devTokenAccounts: PublicKey[];
+  creatorTokenAccounts: PublicKey[];
   ticketPrice: number;
   entryFee: number;
   insurancePremium: number;
@@ -70,13 +73,17 @@ export async function setupBuyTicketFixture(
   const owner = (provider.wallet as any).payer as Keypair;
   const operator = Keypair.generate();
   const devWallet = Keypair.generate();
+  const creatorWallet = config.creatorGame ? Keypair.generate() : null;
   const masterWallet = Keypair.generate();
   const user = Keypair.generate();
   const payerOperator = operator;
 
-  [operator, devWallet, masterWallet, user].forEach((kp) => {
-    client.airdrop(kp.publicKey, BigInt(10 * LAMPORTS_PER_SOL));
-  });
+  [operator, devWallet, masterWallet, user, creatorWallet]
+    .filter(Boolean)
+    .forEach((kp) => {
+      const keypair = kp as Keypair;
+      client.airdrop(keypair.publicKey, BigInt(10 * LAMPORTS_PER_SOL));
+    });
 
   const ticketPrice = config.ticketPrice ?? 900;
   const entryFee = config.entryFee ?? 100;
@@ -90,7 +97,11 @@ export async function setupBuyTicketFixture(
   );
 
   await program.methods
-    .initializeFactory(devWallet.publicKey, masterWallet.publicKey, operator.publicKey)
+    .initializeFactory(
+      devWallet.publicKey,
+      masterWallet.publicKey,
+      operator.publicKey
+    )
     .accounts({
       owner: owner.publicKey,
       factoryState: factoryStatePda,
@@ -107,7 +118,8 @@ export async function setupBuyTicketFixture(
   const mintCount = config.acceptedMintsCount ?? 2;
   const mints = Array.from({ length: mintCount }, () => Keypair.generate());
 
-  const insuranceMintIndexes = config.insuranceMintIndexes ?? [0, 1].filter((i) => i < mintCount);
+  const insuranceMintIndexes =
+    config.insuranceMintIndexes ?? [0, 1].filter((i) => i < mintCount);
   const acceptedMints = mints.map((m) => m.publicKey);
   const insuranceMints = insuranceMintIndexes.map((i) => mints[i].publicKey);
 
@@ -119,22 +131,34 @@ export async function setupBuyTicketFixture(
     [Buffer.from("liquidity-authority")],
     program.programId
   );
-  const treasuryVaults = mints.map((mint) =>
-    PublicKey.findProgramAddressSync(
-      [Buffer.from("treasury-vault"), instancePda.toBuffer(), mint.publicKey.toBuffer()],
-      program.programId
-    )[0]
+  const treasuryVaults = mints.map(
+    (mint) =>
+      PublicKey.findProgramAddressSync(
+        [
+          Buffer.from("treasury-vault"),
+          instancePda.toBuffer(),
+          mint.publicKey.toBuffer(),
+        ],
+        program.programId
+      )[0]
   );
   const treasuryVaultPda = treasuryVaults[0];
-  const globalLiquidityVaults = mints.map((mint) =>
-    PublicKey.findProgramAddressSync(
-      [Buffer.from("global-liquidity-vault"), mint.publicKey.toBuffer()],
-      program.programId
-    )[0]
+  const globalLiquidityVaults = mints.map(
+    (mint) =>
+      PublicKey.findProgramAddressSync(
+        [Buffer.from("global-liquidity-vault"), mint.publicKey.toBuffer()],
+        program.programId
+      )[0]
   );
 
   for (const mint of mints) {
-    setMintAccount(client, mint.publicKey, owner.publicKey, 6, BigInt(10_000_000));
+    setMintAccount(
+      client,
+      mint.publicKey,
+      owner.publicKey,
+      6,
+      BigInt(10_000_000)
+    );
   }
 
   await program.methods
@@ -150,6 +174,7 @@ export async function setupBuyTicketFixture(
       userTtlSecs: new BN(300),
       acceptedMints: acceptedMints,
       insuranceMints: insuranceMints,
+      creatorWallet: creatorWallet?.publicKey ?? null,
     } as any)
     .accounts({
       authority: owner.publicKey,
@@ -175,7 +200,11 @@ export async function setupBuyTicketFixture(
     program.programId
   );
   const [activeEntryPda] = PublicKey.findProgramAddressSync(
-    [Buffer.from("active-entry"), instancePda.toBuffer(), user.publicKey.toBuffer()],
+    [
+      Buffer.from("active-entry"),
+      instancePda.toBuffer(),
+      user.publicKey.toBuffer(),
+    ],
     program.programId
   );
 
@@ -183,21 +212,55 @@ export async function setupBuyTicketFixture(
   const userTokenAccounts: PublicKey[] = [];
   const operatorTokenAccounts: PublicKey[] = [];
   const devTokenAccounts: PublicKey[] = [];
+  const creatorTokenAccounts: PublicKey[] = [];
 
   for (const [i, mint] of mints.entries()) {
     const masterAta = Keypair.generate().publicKey;
     const userAta = Keypair.generate().publicKey;
     const operatorAta = Keypair.generate().publicKey;
     const devAta = Keypair.generate().publicKey;
+    const creatorAta = Keypair.generate().publicKey;
 
-    setTokenAccount(client, masterAta, mint.publicKey, masterWallet.publicKey, BigInt(3_000_000));
-    setTokenAccount(client, userAta, mint.publicKey, user.publicKey, BigInt(2_000_000));
-    setTokenAccount(client, operatorAta, mint.publicKey, operator.publicKey, BigInt(2_000_000));
-    setTokenAccount(client, devAta, mint.publicKey, devWallet.publicKey, BigInt(0));
+    setTokenAccount(
+      client,
+      masterAta,
+      mint.publicKey,
+      masterWallet.publicKey,
+      BigInt(3_000_000)
+    );
+    setTokenAccount(
+      client,
+      userAta,
+      mint.publicKey,
+      user.publicKey,
+      BigInt(2_000_000)
+    );
+    setTokenAccount(
+      client,
+      operatorAta,
+      mint.publicKey,
+      operator.publicKey,
+      BigInt(2_000_000)
+    );
+    setTokenAccount(
+      client,
+      devAta,
+      mint.publicKey,
+      devWallet.publicKey,
+      BigInt(0)
+    );
+    setTokenAccount(
+      client,
+      creatorAta,
+      mint.publicKey,
+      creatorWallet?.publicKey ?? owner.publicKey,
+      BigInt(0)
+    );
     masterTokenAccounts.push(masterAta);
     userTokenAccounts.push(userAta);
     operatorTokenAccounts.push(operatorAta);
     devTokenAccounts.push(devAta);
+    creatorTokenAccounts.push(creatorAta);
   }
 
   return {
@@ -206,6 +269,7 @@ export async function setupBuyTicketFixture(
     owner,
     operator,
     devWallet,
+    creatorWallet,
     masterWallet,
     user,
     payerOperator,
@@ -223,6 +287,7 @@ export async function setupBuyTicketFixture(
     userTokenAccounts,
     operatorTokenAccounts,
     devTokenAccounts,
+    creatorTokenAccounts,
     ticketPrice,
     entryFee,
     insurancePremium,
@@ -231,7 +296,10 @@ export async function setupBuyTicketFixture(
   };
 }
 
-export async function tokenAmount(client: any, tokenAccount: PublicKey): Promise<bigint> {
+export async function tokenAmount(
+  client: any,
+  tokenAccount: PublicKey
+): Promise<bigint> {
   const acc = client.getAccount(tokenAccount);
   if (!acc) {
     throw new Error(`Token account ${tokenAccount.toBase58()} missing`);
@@ -240,28 +308,43 @@ export async function tokenAmount(client: any, tokenAccount: PublicKey): Promise
   return raw.amount as bigint;
 }
 
-export function ticketPda(programId: PublicKey, instance: PublicKey, owner: PublicKey): PublicKey {
+export function ticketPda(
+  programId: PublicKey,
+  instance: PublicKey,
+  owner: PublicKey
+): PublicKey {
   return PublicKey.findProgramAddressSync(
     [Buffer.from("ticket"), instance.toBuffer(), owner.toBuffer()],
     programId
   )[0];
 }
 
-export function activeEntryPda(programId: PublicKey, instance: PublicKey, owner: PublicKey): PublicKey {
+export function activeEntryPda(
+  programId: PublicKey,
+  instance: PublicKey,
+  owner: PublicKey
+): PublicKey {
   return PublicKey.findProgramAddressSync(
     [Buffer.from("active-entry"), instance.toBuffer(), owner.toBuffer()],
     programId
   )[0];
 }
 
-export function operatorNoncePda(programId: PublicKey, owner: PublicKey, nonce: Buffer): PublicKey {
+export function operatorNoncePda(
+  programId: PublicKey,
+  owner: PublicKey,
+  nonce: Buffer
+): PublicKey {
   return PublicKey.findProgramAddressSync(
     [Buffer.from("op-nonce"), owner.toBuffer(), nonce],
     programId
   )[0];
 }
 
-export function settlementReceiptPda(programId: PublicKey, settlementId: number): PublicKey {
+export function settlementReceiptPda(
+  programId: PublicKey,
+  settlementId: number
+): PublicKey {
   const settlementSeed = Buffer.alloc(32);
   settlementSeed[0] = settlementId;
   return PublicKey.findProgramAddressSync(
@@ -332,7 +415,9 @@ function setTokenAccount(
   );
 
   client.setAccount(address, {
-    lamports: Number(client.minimumBalanceForRentExemption(BigInt(ACCOUNT_SIZE))),
+    lamports: Number(
+      client.minimumBalanceForRentExemption(BigInt(ACCOUNT_SIZE))
+    ),
     data: new Uint8Array(data),
     owner: TOKEN_PROGRAM_ID,
     executable: false,

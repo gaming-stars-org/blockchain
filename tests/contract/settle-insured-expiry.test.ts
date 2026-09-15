@@ -12,6 +12,110 @@ import {
 import { buyTicketViaProof } from "../helpers/operator-proof";
 
 describe("settle_insured_expiry", () => {
+  it("creator game: splits lost principal 90/10 and refunds the insured user", async () => {
+    const fx = await setupBuyTicketFixture({ creatorGame: true });
+    await buyTicketViaProof(fx, { insured: true });
+    await fx.program.methods
+      .topupGlobalLiquidity({
+        mint: fx.mints[0].publicKey,
+        amount: new BN(1_000),
+      } as any)
+      .accounts({
+        masterWallet: fx.masterWallet.publicKey,
+        factoryState: fx.factoryStatePda,
+        mint: fx.mints[0].publicKey,
+        masterTokenAccount: fx.masterTokenAccounts[0],
+        globalLiquidityVault: fx.globalLiquidityVaults[0],
+        liquidityAuthority: fx.liquidityAuthorityPda,
+        tokenProgram: TOKEN_PROGRAM_ID,
+      } as any)
+      .signers([fx.masterWallet])
+      .rpc();
+
+    const creatorBefore = await tokenAmount(
+      fx.client,
+      fx.creatorTokenAccounts[0]
+    );
+    const devBefore = await tokenAmount(fx.client, fx.devTokenAccounts[0]);
+    const userBefore = await tokenAmount(fx.client, fx.userTokenAccounts[0]);
+    const creatorAmount = Math.floor((fx.ticketPrice * 90) / 100);
+    const platformAmount = fx.ticketPrice - creatorAmount;
+    const settlementId = settlementSeed(50);
+
+    await fx.program.methods
+      .settleInsuredExpiry({
+        settlementId,
+        instanceId: fx.instanceId,
+        ticketId: new BN(0),
+        beneficiary: fx.user.publicKey,
+        legs: [
+          {
+            mint: fx.mints[0].publicKey,
+            amount: new BN(creatorAmount),
+            sourceVault: fx.treasuryVaults[0],
+            destinationAta: fx.creatorTokenAccounts[0],
+          },
+          {
+            mint: fx.mints[0].publicKey,
+            amount: new BN(platformAmount),
+            sourceVault: fx.treasuryVaults[0],
+            destinationAta: fx.devTokenAccounts[0],
+          },
+        ],
+        refundMint: fx.mints[0].publicKey,
+        refundAmount: new BN(fx.ticketPrice),
+        resolutionKind: { timeout: {} },
+        payloadHash: settlementId,
+      } as any)
+      .accounts({
+        operator: fx.operator.publicKey,
+        factoryState: fx.factoryStatePda,
+        instance: fx.instancePda,
+        ticketRecord: ticketPda(
+          fx.program.programId,
+          fx.instancePda,
+          fx.user.publicKey
+        ),
+        activeEntry: activeEntryPda(
+          fx.program.programId,
+          fx.instancePda,
+          fx.user.publicKey
+        ),
+        settlementReceipt: settlementReceiptPda(fx.program.programId, 50),
+        instanceAuthority: fx.instanceAuthorityPda,
+        refundMint: fx.mints[0].publicKey,
+        globalLiquidityVault: fx.globalLiquidityVaults[0],
+        beneficiaryTokenAccount: fx.userTokenAccounts[0],
+        liquidityAuthority: fx.liquidityAuthorityPda,
+        tokenProgram: TOKEN_PROGRAM_ID,
+        systemProgram: SystemProgram.programId,
+      } as any)
+      .remainingAccounts([
+        { pubkey: fx.mints[0].publicKey, isSigner: false, isWritable: false },
+        { pubkey: fx.treasuryVaults[0], isSigner: false, isWritable: true },
+        {
+          pubkey: fx.creatorTokenAccounts[0],
+          isSigner: false,
+          isWritable: true,
+        },
+        { pubkey: fx.mints[0].publicKey, isSigner: false, isWritable: false },
+        { pubkey: fx.treasuryVaults[0], isSigner: false, isWritable: true },
+        { pubkey: fx.devTokenAccounts[0], isSigner: false, isWritable: true },
+      ])
+      .signers([fx.operator])
+      .rpc();
+
+    expect(await tokenAmount(fx.client, fx.creatorTokenAccounts[0])).toBe(
+      creatorBefore + BigInt(creatorAmount)
+    );
+    expect(await tokenAmount(fx.client, fx.devTokenAccounts[0])).toBe(
+      devBefore + BigInt(platformAmount)
+    );
+    expect(await tokenAmount(fx.client, fx.userTokenAccounts[0])).toBe(
+      userBefore + BigInt(fx.ticketPrice)
+    );
+  });
+
   it("forfeits treasury to dev wallet and refunds GLV to user in one tx", async () => {
     const fx = await setupBuyTicketFixture();
 
@@ -35,7 +139,10 @@ describe("settle_insured_expiry", () => {
       .rpc();
 
     const devBefore = await tokenAmount(fx.client, fx.devTokenAccounts[0]);
-    const vaultBefore = await tokenAmount(fx.client, fx.globalLiquidityVaults[0]);
+    const vaultBefore = await tokenAmount(
+      fx.client,
+      fx.globalLiquidityVaults[0]
+    );
     const userBefore = await tokenAmount(fx.client, fx.userTokenAccounts[0]);
 
     const settlementId = settlementSeed(51);
@@ -62,8 +169,16 @@ describe("settle_insured_expiry", () => {
         operator: fx.operator.publicKey,
         factoryState: fx.factoryStatePda,
         instance: fx.instancePda,
-        ticketRecord: ticketPda(fx.program.programId, fx.instancePda, fx.user.publicKey),
-        activeEntry: activeEntryPda(fx.program.programId, fx.instancePda, fx.user.publicKey),
+        ticketRecord: ticketPda(
+          fx.program.programId,
+          fx.instancePda,
+          fx.user.publicKey
+        ),
+        activeEntry: activeEntryPda(
+          fx.program.programId,
+          fx.instancePda,
+          fx.user.publicKey
+        ),
         settlementReceipt: settlementReceiptPda(fx.program.programId, 51),
         instanceAuthority: fx.instanceAuthorityPda,
         refundMint: fx.mints[0].publicKey,
@@ -114,7 +229,10 @@ describe("settle_insured_expiry", () => {
       .signers([fx.masterWallet])
       .rpc();
 
-    const vaultBefore = await tokenAmount(fx.client, fx.globalLiquidityVaults[0]);
+    const vaultBefore = await tokenAmount(
+      fx.client,
+      fx.globalLiquidityVaults[0]
+    );
     const userBefore = await tokenAmount(fx.client, fx.userTokenAccounts[0]);
     const treasuryBefore = await tokenAmount(fx.client, fx.treasuryVaults[0]);
 
@@ -135,8 +253,16 @@ describe("settle_insured_expiry", () => {
         operator: fx.operator.publicKey,
         factoryState: fx.factoryStatePda,
         instance: fx.instancePda,
-        ticketRecord: ticketPda(fx.program.programId, fx.instancePda, fx.user.publicKey),
-        activeEntry: activeEntryPda(fx.program.programId, fx.instancePda, fx.user.publicKey),
+        ticketRecord: ticketPda(
+          fx.program.programId,
+          fx.instancePda,
+          fx.user.publicKey
+        ),
+        activeEntry: activeEntryPda(
+          fx.program.programId,
+          fx.instancePda,
+          fx.user.publicKey
+        ),
         settlementReceipt: settlementReceiptPda(fx.program.programId, 53),
         instanceAuthority: fx.instanceAuthorityPda,
         refundMint: fx.mints[0].publicKey,
@@ -150,7 +276,9 @@ describe("settle_insured_expiry", () => {
       .signers([fx.operator])
       .rpc();
 
-    expect(await tokenAmount(fx.client, fx.treasuryVaults[0])).toBe(treasuryBefore);
+    expect(await tokenAmount(fx.client, fx.treasuryVaults[0])).toBe(
+      treasuryBefore
+    );
     expect(await tokenAmount(fx.client, fx.globalLiquidityVaults[0])).toBe(
       vaultBefore - BigInt(fx.ticketPrice)
     );
@@ -206,8 +334,16 @@ describe("settle_insured_expiry", () => {
           operator: fx.operator.publicKey,
           factoryState: fx.factoryStatePda,
           instance: fx.instancePda,
-          ticketRecord: ticketPda(fx.program.programId, fx.instancePda, fx.user.publicKey),
-          activeEntry: activeEntryPda(fx.program.programId, fx.instancePda, fx.user.publicKey),
+          ticketRecord: ticketPda(
+            fx.program.programId,
+            fx.instancePda,
+            fx.user.publicKey
+          ),
+          activeEntry: activeEntryPda(
+            fx.program.programId,
+            fx.instancePda,
+            fx.user.publicKey
+          ),
           settlementReceipt: settlementReceiptPda(fx.program.programId, 52),
           instanceAuthority: fx.instanceAuthorityPda,
           refundMint: fx.mints[0].publicKey,

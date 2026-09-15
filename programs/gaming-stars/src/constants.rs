@@ -18,4 +18,7 @@ pub const MAX_INSURANCE_MINTS: usize = 2;
 
 pub const EXTERNAL_REF_LEN: usize = 32;
 
+pub const BPS_DENOMINATOR: u64 = 10_000;
+pub const CREATOR_PLATFORM_FEE_BPS: u64 = 1_000;
+
 pub const EMPTY_PUBKEY: Pubkey = Pubkey::new_from_array([0u8; 32]);

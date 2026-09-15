@@ -59,7 +59,10 @@ pub mod gaming_stars {
         unfreeze_handler(ctx)
     }
 
-    pub fn buy_ticket(ctx: Context<BuyTicket>, args: BuyTicketArgs) -> Result<()> {
+    pub fn buy_ticket<'info>(
+        ctx: Context<'_, '_, '_, 'info, BuyTicket<'info>>,
+        args: BuyTicketArgs,
+    ) -> Result<()> {
         buy_ticket_handler(ctx, args)
     }
 

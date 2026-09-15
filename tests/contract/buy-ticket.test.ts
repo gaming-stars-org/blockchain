@@ -18,7 +18,9 @@ describe("buy_ticket (single-signer via Ed25519 operator proof)", () => {
     const userBefore = await tokenAmount(fx.client, fx.userTokenAccounts[0]);
     const treasuryBefore = await tokenAmount(fx.client, fx.treasuryVaultPda);
     const devBefore = await tokenAmount(fx.client, fx.devTokenAccounts[0]);
-    const instanceBefore = await fx.program.account.gameInstance.fetch(fx.instancePda);
+    const instanceBefore = await fx.program.account.gameInstance.fetch(
+      fx.instancePda
+    );
 
     const payload = encodeOperatorPayload({
       user: fx.user.publicKey,
@@ -50,15 +52,21 @@ describe("buy_ticket (single-signer via Ed25519 operator proof)", () => {
       devBefore + BigInt(fx.entryFee)
     );
 
-    const ticket = await fx.program.account.ticketRecord.fetch(fx.ticketRecordPda);
+    const ticket = await fx.program.account.ticketRecord.fetch(
+      fx.ticketRecordPda
+    );
     expect(ticket.owner.toBase58()).toBe(fx.user.publicKey.toBase58());
     expect(ticket.paidBy.toBase58()).toBe(fx.user.publicKey.toBase58());
     expect(ticket.insured).toBe(false);
 
-    const activeEntry = await fx.program.account.activeEntry.fetch(fx.activeEntryPda);
+    const activeEntry = await fx.program.account.activeEntry.fetch(
+      fx.activeEntryPda
+    );
     expect(activeEntry.owner.toBase58()).toBe(fx.user.publicKey.toBase58());
 
-    const instanceAfter = await fx.program.account.gameInstance.fetch(fx.instancePda);
+    const instanceAfter = await fx.program.account.gameInstance.fetch(
+      fx.instancePda
+    );
     expect(instanceAfter.nextTicketId.toNumber()).toBe(
       instanceBefore.nextTicketId.toNumber() + 1
     );
@@ -69,7 +77,9 @@ describe("buy_ticket (single-signer via Ed25519 operator proof)", () => {
     const total = fx.ticketPrice + fx.entryFee + fx.insurancePremium;
 
     const glvBefore = await tokenAmount(fx.client, fx.globalLiquidityVaults[0]);
-    const instanceBefore = await fx.program.account.gameInstance.fetch(fx.instancePda);
+    const instanceBefore = await fx.program.account.gameInstance.fetch(
+      fx.instancePda
+    );
 
     const payload = encodeOperatorPayload({
       user: fx.user.publicKey,
@@ -94,9 +104,120 @@ describe("buy_ticket (single-signer via Ed25519 operator proof)", () => {
     expect(await tokenAmount(fx.client, fx.globalLiquidityVaults[0])).toBe(
       glvBefore + BigInt(fx.insurancePremium)
     );
-    const instanceAfter = await fx.program.account.gameInstance.fetch(fx.instancePda);
+    const instanceAfter = await fx.program.account.gameInstance.fetch(
+      fx.instancePda
+    );
     expect(instanceAfter.insuredTicketsCount).toBe(
       instanceBefore.insuredTicketsCount + 1
     );
+  });
+
+  it("creator game: sends 90% of the entry fee to creator and 10% to Just2More", async () => {
+    const fx = await setupBuyTicketFixture({ creatorGame: true });
+    const total = fx.ticketPrice + fx.entryFee;
+    const creatorBefore = await tokenAmount(
+      fx.client,
+      fx.creatorTokenAccounts[0]
+    );
+    const devBefore = await tokenAmount(fx.client, fx.devTokenAccounts[0]);
+
+    const payload = encodeOperatorPayload({
+      user: fx.user.publicKey,
+      instanceId: fx.instanceId,
+      entryMode: 0,
+      insured: false,
+      entryMint: fx.mints[0].publicKey,
+      entryTotalAmount: total,
+      insurancePremiumAmount: 0,
+      expiresAt: nowTs(fx) + 60,
+    });
+    await sendBuyTicket(
+      fx,
+      validEd25519Ix(fx.operator.secretKey, payload),
+      await buildBuyTicketIx(fx, {
+        entryMint: fx.mints[0].publicKey,
+        insured: false,
+        entryTotalAmount: total,
+        insurancePremiumAmount: 0,
+      })
+    );
+
+    expect(await tokenAmount(fx.client, fx.creatorTokenAccounts[0])).toBe(
+      creatorBefore + BigInt((fx.entryFee * 90) / 100)
+    );
+    expect(await tokenAmount(fx.client, fx.devTokenAccounts[0])).toBe(
+      devBefore + BigInt((fx.entryFee * 10) / 100)
+    );
+  });
+
+  it("creator insured entry: keeps the insurance premium entirely in the refund pool", async () => {
+    const fx = await setupBuyTicketFixture({ creatorGame: true });
+    const total = fx.ticketPrice + fx.entryFee + fx.insurancePremium;
+    const glvBefore = await tokenAmount(fx.client, fx.globalLiquidityVaults[0]);
+    const creatorBefore = await tokenAmount(
+      fx.client,
+      fx.creatorTokenAccounts[0]
+    );
+
+    const payload = encodeOperatorPayload({
+      user: fx.user.publicKey,
+      instanceId: fx.instanceId,
+      entryMode: 0,
+      insured: true,
+      entryMint: fx.mints[0].publicKey,
+      entryTotalAmount: total,
+      insurancePremiumAmount: fx.insurancePremium,
+      expiresAt: nowTs(fx) + 60,
+    });
+    await sendBuyTicket(
+      fx,
+      validEd25519Ix(fx.operator.secretKey, payload),
+      await buildBuyTicketIx(fx, {
+        entryMint: fx.mints[0].publicKey,
+        insured: true,
+        entryTotalAmount: total,
+        insurancePremiumAmount: fx.insurancePremium,
+      })
+    );
+
+    expect(await tokenAmount(fx.client, fx.globalLiquidityVaults[0])).toBe(
+      glvBefore + BigInt(fx.insurancePremium)
+    );
+    expect(await tokenAmount(fx.client, fx.creatorTokenAccounts[0])).toBe(
+      creatorBefore + BigInt((fx.entryFee * 90) / 100)
+    );
+  });
+
+  it("creator game: rejects a fee destination not owned by the configured creator", async () => {
+    const fx = await setupBuyTicketFixture({ creatorGame: true });
+    const total = fx.ticketPrice + fx.entryFee;
+    const creatorTokenAccount = fx.creatorTokenAccounts[0];
+    fx.creatorTokenAccounts[0] = fx.devTokenAccounts[0];
+
+    const payload = encodeOperatorPayload({
+      user: fx.user.publicKey,
+      instanceId: fx.instanceId,
+      entryMode: 0,
+      insured: false,
+      entryMint: fx.mints[0].publicKey,
+      entryTotalAmount: total,
+      insurancePremiumAmount: 0,
+      expiresAt: nowTs(fx) + 60,
+    });
+
+    await expect(
+      sendBuyTicket(
+        fx,
+        validEd25519Ix(fx.operator.secretKey, payload),
+        await buildBuyTicketIx(fx, {
+          entryMint: fx.mints[0].publicKey,
+          insured: false,
+          entryTotalAmount: total,
+          insurancePremiumAmount: 0,
+        })
+      )
+    ).rejects.toThrow();
+
+    fx.creatorTokenAccounts[0] = creatorTokenAccount;
   });
 });

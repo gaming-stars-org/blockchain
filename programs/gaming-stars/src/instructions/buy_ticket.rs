@@ -5,8 +5,8 @@ use anchor_spl::token_interface::{
 
 use crate::{
     constants::{
-        ACTIVE_ENTRY_SEED, FACTORY_STATE_SEED, INSTANCE_SEED, OPERATOR_NONCE_SEED,
-        TICKET_RECORD_SEED,
+        ACTIVE_ENTRY_SEED, BPS_DENOMINATOR, CREATOR_PLATFORM_FEE_BPS, EMPTY_PUBKEY,
+        FACTORY_STATE_SEED, INSTANCE_SEED, OPERATOR_NONCE_SEED, TICKET_RECORD_SEED,
     },
     errors::GamingStarsError,
     instructions::{guards, operator_proof, vaults},
@@ -82,7 +82,10 @@ pub struct BuyTicket<'info> {
     pub instruction_sysvar: UncheckedAccount<'info>,
 }
 
-pub fn buy_ticket_handler(ctx: Context<BuyTicket>, args: BuyTicketArgs) -> Result<()> {
+pub fn buy_ticket_handler<'info>(
+    ctx: Context<'_, '_, '_, 'info, BuyTicket<'info>>,
+    args: BuyTicketArgs,
+) -> Result<()> {
     require!(
         args.entry_mode == EntryMode::Paid,
         GamingStarsError::InvalidEntryMode
@@ -215,6 +218,42 @@ pub fn buy_ticket_handler(ctx: Context<BuyTicket>, args: BuyTicketArgs) -> Resul
         GamingStarsError::VaultMismatch
     );
 
+    let is_creator_game = instance.creator_wallet != EMPTY_PUBKEY;
+    let creator_token_account_info = if is_creator_game {
+        require!(
+            ctx.remaining_accounts.len() == 1,
+            GamingStarsError::InvalidCreatorRevenueSplit
+        );
+        let account_info = ctx.remaining_accounts[0].clone();
+        require_keys_eq!(
+            *account_info.owner,
+            ctx.accounts.token_program.key(),
+            GamingStarsError::InvalidCreatorRevenueSplit
+        );
+        let data = account_info.try_borrow_data()?;
+        let mut data_slice: &[u8] = &data;
+        let creator_token_account = TokenAccount::try_deserialize(&mut data_slice)
+            .map_err(|_| GamingStarsError::InvalidCreatorRevenueSplit)?;
+        require_keys_eq!(
+            creator_token_account.mint,
+            args.entry_mint,
+            GamingStarsError::InvalidMint
+        );
+        require_keys_eq!(
+            creator_token_account.owner,
+            instance.creator_wallet,
+            GamingStarsError::InvalidCreatorRevenueSplit
+        );
+        drop(data);
+        Some(account_info)
+    } else {
+        require!(
+            ctx.remaining_accounts.is_empty(),
+            GamingStarsError::InvalidCreatorRevenueSplit
+        );
+        None
+    };
+
     let decimals = ctx.accounts.entry_mint.decimals;
 
     let transfer_to_treasury = TransferChecked {
@@ -249,18 +288,51 @@ pub fn buy_ticket_handler(ctx: Context<BuyTicket>, args: BuyTicketArgs) -> Resul
         )?;
     }
 
-    let transfer_to_dev = TransferChecked {
-        mint: ctx.accounts.entry_mint.to_account_info(),
-        from: ctx.accounts.payer_entry_token_account.to_account_info(),
-        to: ctx.accounts.dev_wallet_token_account.to_account_info(),
-        authority: ctx.accounts.user.to_account_info(),
+    let platform_fee = if is_creator_game {
+        instance
+            .entry_fee
+            .checked_mul(CREATOR_PLATFORM_FEE_BPS)
+            .ok_or(GamingStarsError::ArithmeticOverflow)?
+            .checked_div(BPS_DENOMINATOR)
+            .ok_or(GamingStarsError::ArithmeticOverflow)?
+    } else {
+        instance.entry_fee
     };
+
+    if is_creator_game {
+        let creator_fee = instance
+            .entry_fee
+            .checked_sub(platform_fee)
+            .ok_or(GamingStarsError::ArithmeticOverflow)?;
+        let creator_token_account = creator_token_account_info
+            .as_ref()
+            .ok_or(GamingStarsError::InvalidCreatorRevenueSplit)?;
+        transfer_checked(
+            CpiContext::new(
+                ctx.accounts.token_program.to_account_info(),
+                TransferChecked {
+                    mint: ctx.accounts.entry_mint.to_account_info(),
+                    from: ctx.accounts.payer_entry_token_account.to_account_info(),
+                    to: creator_token_account.clone(),
+                    authority: ctx.accounts.user.to_account_info(),
+                },
+            ),
+            creator_fee,
+            decimals,
+        )?;
+    }
+
     transfer_checked(
         CpiContext::new(
             ctx.accounts.token_program.to_account_info(),
-            transfer_to_dev,
+            TransferChecked {
+                mint: ctx.accounts.entry_mint.to_account_info(),
+                from: ctx.accounts.payer_entry_token_account.to_account_info(),
+                to: ctx.accounts.dev_wallet_token_account.to_account_info(),
+                authority: ctx.accounts.user.to_account_info(),
+            },
         ),
-        instance.entry_fee,
+        platform_fee,
         decimals,
     )?;
 

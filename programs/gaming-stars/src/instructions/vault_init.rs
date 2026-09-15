@@ -64,7 +64,8 @@ pub struct InitTreasuryVault<'info> {
 pub fn init_global_liquidity_vault_handler(ctx: Context<InitGlobalLiquidityVault>) -> Result<()> {
     guards::assert_owner_or_admin(&ctx.accounts.factory_state, &ctx.accounts.authority.key())?;
 
-    let (expected_liquidity_authority, _) = crate::state::derive_liquidity_authority(ctx.program_id);
+    let (expected_liquidity_authority, _) =
+        crate::state::derive_liquidity_authority(ctx.program_id);
     require_keys_eq!(
         expected_liquidity_authority,
         ctx.accounts.liquidity_authority.key(),
