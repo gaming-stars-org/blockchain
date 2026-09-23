@@ -30,6 +30,8 @@ pub enum GamingStarsError {
     VaultMismatch,
     #[msg("Insufficient vault balance")]
     InsufficientVaultBalance,
+    #[msg("Global liquidity withdrawals are disabled")]
+    LiquidityWithdrawalsDisabled,
     #[msg("Invalid beneficiary")]
     InvalidBeneficiary,
     #[msg("Immutable config")]

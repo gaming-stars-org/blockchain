@@ -126,67 +126,10 @@ pub fn withdraw_global_liquidity_handler(
     ctx: Context<WithdrawGlobalLiquidity>,
     args: WithdrawGlobalLiquidityArgs,
 ) -> Result<()> {
-    guards::assert_master_wallet(
-        &ctx.accounts.factory_state,
-        &ctx.accounts.master_wallet.key(),
-    )?;
-
-    require!(args.amount > 0, GamingStarsError::InvalidAmount);
-    require_keys_eq!(
-        ctx.accounts.mint.key(),
-        args.mint,
-        GamingStarsError::InvalidMint
-    );
-    require_keys_eq!(
-        ctx.accounts.master_token_account.mint,
-        args.mint,
-        GamingStarsError::InvalidMint
-    );
-    require_keys_eq!(
-        ctx.accounts.global_liquidity_vault.mint,
-        args.mint,
-        GamingStarsError::InvalidMint
-    );
-    require_keys_eq!(
-        ctx.accounts.master_token_account.owner,
-        ctx.accounts.master_wallet.key(),
-        GamingStarsError::InvalidPayerAuthority
-    );
-
-    vaults::assert_global_liquidity_vault(
-        ctx.program_id,
-        &args.mint,
-        &ctx.accounts.global_liquidity_vault.key(),
-    )?;
-
-    require_keys_eq!(
-        ctx.accounts.global_liquidity_vault.owner,
-        ctx.accounts.liquidity_authority.key(),
-        GamingStarsError::VaultMismatch
-    );
-
-    require!(
-        ctx.accounts.global_liquidity_vault.amount >= args.amount,
-        GamingStarsError::InsufficientVaultBalance
-    );
-
-    let signer_seed_bump = [ctx.bumps.liquidity_authority];
-    let signer_seeds: &[&[u8]] = &[LIQUIDITY_AUTHORITY_SEED, signer_seed_bump.as_ref()];
-
-    transfer_checked(
-        CpiContext::new_with_signer(
-            ctx.accounts.token_program.to_account_info(),
-            TransferChecked {
-                mint: ctx.accounts.mint.to_account_info(),
-                from: ctx.accounts.global_liquidity_vault.to_account_info(),
-                to: ctx.accounts.master_token_account.to_account_info(),
-                authority: ctx.accounts.liquidity_authority.to_account_info(),
-            },
-            &[signer_seeds],
-        ),
-        args.amount,
-        ctx.accounts.mint.decimals,
-    )?;
-
-    Ok(())
+    // Mainnet candidate policy: insurance liquidity remains locked so active
+    // refund liabilities cannot be made insolvent by an administrative
+    // withdrawal. A future audited reserve-account design may replace this
+    // fail-closed rule without changing the player-facing game mechanics.
+    let _ = (ctx, args);
+    err!(GamingStarsError::LiquidityWithdrawalsDisabled)
 }
